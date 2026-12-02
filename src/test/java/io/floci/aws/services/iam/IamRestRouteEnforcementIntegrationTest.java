@@ -2475,6 +2475,40 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * An MWAA route is checked on the environment its path names, read by the generated table: with no grant the read
+     * is refused, a grant on one environment reads it and refuses another, and an {@code aws:ResourceTag} condition
+     * reads the tags MWAA holds on it.
+     */
+    @Test
+    void anMwaaRouteIsCheckedOnTheEnvironmentItsPathNames() {
+        String user = user("route-mwaa");
+        String data = mwaaEnvironment("route-mwaa-data-" + suffix(), "data");
+        String web = mwaaEnvironment("route-mwaa-web-" + suffix(), "web");
+        String arn = "arn:aws:airflow:us-east-1:" + ACCOUNT + ":environment/";
+
+        refused(as(user, "airflow").get("/environments/" + data).then(), "airflow:GetEnvironment");
+        policy(user, allow("airflow:GetEnvironment", arn + data));
+        as(user, "airflow").get("/environments/" + data).then().statusCode(200);
+        refused(as(user, "airflow").get("/environments/" + web).then(), "airflow:GetEnvironment");
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"airflow:GetEnvironment\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "airflow").get("/environments/" + data).then().statusCode(200);
+        refused(as(user, "airflow").get("/environments/" + web).then(), "airflow:GetEnvironment");
+    }
+
+    /** Creates an MWAA environment tagged with the team as the admin, removed afterwards, and returns its name. */
+    private String mwaaEnvironment(String name, String team) {
+        adminOf("airflow").body("{\"ExecutionRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/mwaa-execution-role\","
+                        + "\"SourceBucketArn\":\"arn:aws:s3:::route-mwaa-bucket\",\"DagS3Path\":\"dags\","
+                        + "\"NetworkConfiguration\":{\"SubnetIds\":[\"subnet-1\",\"subnet-2\"],"
+                        + "\"SecurityGroupIds\":[\"sg-1\"]},\"Tags\":{\"team\":\"" + team + "\"}}")
+                .put("/environments/" + name).then().statusCode(200);
+        cleanup.register(() -> adminOf("airflow").delete("/environments/" + name));
+        return name;
+    }
+
+    /**
      * A Batch route is checked on the resource its request names, read by the generated table: a job queue by its name,
      * the compute environments a queue's order names, the job definition revision a name and revision names, and the
      * revision a definition's name alone names when a job is submitted, its latest active one, as Batch resolves them
